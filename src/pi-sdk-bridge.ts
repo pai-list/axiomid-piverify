@@ -18,6 +18,7 @@ interface PiPlatformPaymentResponse {
   identifier?: string;
   user_uid?: string;
   amount?: number;
+  network?: string;
   status?: {
     developer_approved?: boolean;
     transaction_verified?: boolean;
@@ -100,6 +101,9 @@ export class PiNetworkAgentBridge {
       }
       if (data.status?.cancelled || data.status?.user_cancelled) {
         return { success: false, txHash: "", error: "Payment was cancelled" };
+      }
+      if (typeof data.network === "string" && data.network.toLowerCase().includes("testnet")) {
+        return { success: false, txHash: "", error: "Testnet payments do not satisfy Mainnet KYC proof" };
       }
       if (!data.status?.developer_completed && !data.transaction?.verified) {
         return { success: false, txHash: "", error: "Payment is not completed or verified" };

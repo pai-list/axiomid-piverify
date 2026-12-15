@@ -2,12 +2,25 @@ import {
   type EnvBindings,
   canonicalizeValue,
   importIssuerPrivateKey,
+  importIssuerPublicKey,
+  base64ToBytes,
 } from "./index";
+
+export type KycProviderName = "PiVerify" | "PiNetworkKYC" | "PiMainnetPaymentProof";
+export type PiAuthChannel = "pi_signin" | "pi_browser";
+
+export interface ExternalAppAttestation {
+  name: string;
+  origin: string;
+}
 
 export interface KYAPassportRequest {
   humanPiUid: string;          // Verified via Pi Network /v2/me
   humanUsername: string;       // Pi Pioneer Username
   kycVerified: boolean;        // Explicit server-verified KYC state (never assumed)
+  kycProvider?: KycProviderName;
+  authChannel?: PiAuthChannel;
+  externalApp?: ExternalAppAttestation;
   agentName: string;           // Name of AI Agent
   agentRole: string;           // Agent Specialty / Role
   agentCapabilities: string[]; // MCP Tools & Skills
@@ -41,6 +54,8 @@ export class KYAPassportEngine {
     const agentUUID = crypto.randomUUID().slice(0, 8);
     const agentDID = `did:axiom:agent:${agentUUID}`;
     const issuerDID = "did:axiom:piverify-issuer";
+    const kycProvider: KycProviderName = req.kycProvider ?? "PiNetworkKYC";
+    const authChannel: PiAuthChannel = req.authChannel ?? "pi_browser";
 
     const kyaPassportVC = {
       "@context": [
@@ -56,10 +71,12 @@ export class KYAPassportEngine {
         agentName: req.agentName,
         agentRole: req.agentRole,
         capabilities: req.agentCapabilities,
+        authChannel,
+        ...(req.externalApp ? { externalApp: req.externalApp } : {}),
         humanSponsor: {
           did: humanDID,
           username: req.humanUsername,
-          kycProvider: "PiNetworkKYC",
+          kycProvider,
           kycVerified: true,
         },
       },
@@ -86,13 +103,66 @@ export class KYAPassportEngine {
 
     if (env.PASSPORTS) {
       await env.PASSPORTS.put(`passport:${agentDID}`, JSON.stringify(signedKYAPassport));
+      const existingHuman = await env.PASSPORTS.get(`passport:${humanDID}`);
+      if (!existingHuman) {
+        await env.PASSPORTS.put(
+          `passport:${humanDID}`,
+          JSON.stringify({
+            ...signedKYAPassport,
+            delegatedAgents: [agentDID],
+          }),
+        );
+      }
     }
 
     return {
       success: true,
       agentDID,
       humanDID,
+      kycProvider,
+      authChannel,
+      ...(req.externalApp ? { externalApp: req.externalApp } : {}),
       passport: signedKYAPassport,
     };
+  }
+
+  /**
+   * Cryptographically verifies an Ed25519-signed KYA or OpenIdentity Verifiable Credential
+   * against the configured persistent issuer public key (`env.ISSUER_PUBLIC_KEY`).
+   */
+  static async verifyPassportSignature(
+    env: EnvBindings,
+    passport: Record<string, unknown>,
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const publicKey = await importIssuerPublicKey(env.ISSUER_PUBLIC_KEY);
+    if (!publicKey) {
+      throw new Error("Issuer public key (ISSUER_PUBLIC_KEY) is not configured");
+    }
+
+    const proof = passport.proof as Record<string, unknown> | undefined;
+    if (!proof || typeof proof !== "object" || typeof proof.proofValue !== "string" || !proof.proofValue.trim()) {
+      return { valid: false, reason: "Missing proofValue" };
+    }
+
+    const unsignedCopy: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(passport)) {
+      if (k !== "proof" && k !== "delegatedAgents") {
+        unsignedCopy[k] = v;
+      }
+    }
+
+    try {
+      const sigBytes = base64ToBytes(proof.proofValue);
+      const canonicalPayload = JSON.stringify(canonicalizeValue(unsignedCopy));
+      const valid = await crypto.subtle.verify(
+        { name: "Ed25519" },
+        publicKey,
+        sigBytes,
+        new TextEncoder().encode(canonicalPayload),
+      );
+      return valid ? { valid: true } : { valid: false, reason: "Invalid Ed25519 signature" };
+    } catch {
+      return { valid: false, reason: "Malformed signature encoding" };
+    }
   }
 }
