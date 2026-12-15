@@ -246,7 +246,10 @@ async function verifyHumanKycServerSide(
   }
 
   if (env.PI_VERIFY_API_KEY && env.PI_VERIFY_API_KEY.trim()) {
-    const piVerifyBase = (env.PI_VERIFY_API_BASE_URL || "https://piverify.minepi.com/api/v1").replace(/\/+$/, "");
+    let piVerifyBase = env.PI_VERIFY_API_BASE_URL || "https://piverify.minepi.com/api/v1";
+    while (piVerifyBase.endsWith("/")) {
+      piVerifyBase = piVerifyBase.slice(0, -1);
+    }
     try {
       const resp = await fetch(`${piVerifyBase}/verify`, {
         method: "POST",
