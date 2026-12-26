@@ -685,7 +685,8 @@ export default {
         { role: "user", content: message },
       ];
 
-      const stream = (await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+      const model = (env as unknown as { DEFAULT_MODEL?: string }).DEFAULT_MODEL || "@cf/zai-org/glm-4.7-flash";
+      const stream = (await env.AI.run(model as Parameters<typeof env.AI.run>[0], {
         messages,
         stream: true,
       })) as BodyInit;
